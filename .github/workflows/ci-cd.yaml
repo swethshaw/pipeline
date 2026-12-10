@@ -1,3 +1,16 @@
+# CI/CD for the pipeline builder frontend.
+# 1. build-test (push to main or develop, PR to main): install, run tests, build the production bundle.
+# 2. docker (push to main only): build app/Dockerfile and push to Docker Hub, tagged with the commit SHA.
+# 3. deploy (push to main only): on the owner's self-hosted runner, apply the manifests to Minikube.
+#
+# Jobs 2 and 3 run only when the repository variable DEPLOY_ENABLED is "true". Why: they need Docker Hub secrets
+# and an online self-hosted runner. Without those, every push to main failed at the image push.
+#
+# Security notes:
+# - permissions: contents read only; Docker Hub credentials come from repository secrets.
+# - Actions are pinned to full commit SHAs (Dependabot keeps them current).
+# - The self-hosted deploy job's condition limits it to pushes to main. That alone doesn't protect a runner:
+#   a pull request from a fork can edit this file. See README, Known limitations, before connecting one.
 name: Build → Push → Deploy (Minikube)
 
 on:
@@ -6,105 +19,85 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   IMAGE_NAME: pipeline-frontend
-  NAMESPACE:  pipeline-app
+  NAMESPACE: pipeline-app
 
 jobs:
-  # ──────────────────────────────────────────────────────────────────────────
-  # 1. Build & Test
-  # ──────────────────────────────────────────────────────────────────────────
   build-test:
-    name: 🔨 Build & Test React App
+    name: Build and test React app
     runs-on: ubuntu-latest
-
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node 18
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "18"
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json  # 🔧 Looks in frontend/
-
-      - name: Install dependencies
-        working-directory: frontend                          # 🔧 Run inside frontend/
-        run: npm ci --legacy-peer-deps
-
-      - name: Run tests
-        working-directory: frontend
-        run: npm test -- --watchAll=false --passWithNoTests
-
-      - name: Build production bundle
-        working-directory: frontend
-        run: npm run build
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --legacy-peer-deps
+      - run: npm test -- --watchAll=false --passWithNoTests
+      - run: npm run build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: react-build
-          path: frontend/build/                              # 🔧 Grab from frontend/build/
+          path: frontend/build/
           retention-days: 1
 
-  # ──────────────────────────────────────────────────────────────────────────
-  # 2. Docker Build & Push
-  # ──────────────────────────────────────────────────────────────────────────
   docker:
-    name: 🐳 Build & Push Docker Image
+    name: Build and push Docker image
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: build-test
-    if: github.ref == 'refs/heads/main'
-
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     outputs:
       image_tag: ${{ steps.meta.outputs.version }}
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The deploy job uses outputs.version, the tag with the highest priority. Without priority=1000 that is
+      # `latest`, so a new commit wouldn't change the Deployment and no rollout would happen.
       - name: Docker meta (tags)
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
+            type=sha,prefix=sha-,priority=1000
+            type=raw,value=latest
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build and push
-        uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
-          context: .                # 🔧 Context is ROOT folder
-          file: app/Dockerfile      # 🔧 Dockerfile is in app/ folder
+          context: .
+          file: app/Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
 
-  # ──────────────────────────────────────────────────────────────────────────
-  # 3. Deploy to Minikube
-  # ──────────────────────────────────────────────────────────────────────────
   deploy:
-    name: 🚀 Deploy to Minikube
+    name: Deploy to Minikube
     runs-on: self-hosted
+    timeout-minutes: 10
     needs: docker
-    if: github.ref == 'refs/heads/main'
-
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set image tag in deployment
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ needs.docker.outputs.image_tag }}
         run: |
-          IMAGE="${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ needs.docker.outputs.image_tag }}"
-          sed -i "s|image: .*${{ env.IMAGE_NAME }}.*|image: $IMAGE|g" k8s/base/deployment.yaml
-
+          sed -i "s|image: .*${IMAGE_NAME}:.*|image: ${IMAGE}|" k8s/base/deployment.yaml
       - name: Apply Kubernetes manifests
         run: |
           kubectl apply -f k8s/base/namespace.yaml
@@ -113,7 +106,5 @@ jobs:
           kubectl apply -f k8s/hpa/hpa.yaml
           kubectl apply -f k8s/monitoring/grafana-dashboard-cm.yaml
           kubectl apply -f k8s/monitoring/alert-rules.yaml
-
       - name: Wait for rollout
-        run: |
-          kubectl rollout status deployment/pipeline-frontend -n ${{ env.NAMESPACE }} --timeout=3m
+        run: kubectl rollout status deployment/pipeline-frontend -n "$NAMESPACE" --timeout=3m

@@ -1,3 +1,4 @@
+# NodePort Service for the app (http://$(minikube ip):30080).
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,7 +16,29 @@ spec:
       nodePort: 30080        # access via minikube ip:30080
   type: NodePort
 ---
-# ServiceMonitor tells Prometheus Operator to scrape this service
+# ClusterIP Service for the exporter sidecar's /metrics endpoint. Separate from the NodePort Service so
+# metrics are reachable inside the cluster only (a NodePort Service would publish every port on the node).
+apiVersion: v1
+kind: Service
+metadata:
+  name: pipeline-frontend-metrics
+  namespace: pipeline-app
+  labels:
+    app: pipeline-frontend
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  selector:
+    app: pipeline-frontend
+  ports:
+    - name: metrics
+      port: 9113
+      targetPort: metrics
+---
+# ServiceMonitor tells the Prometheus Operator to scrape the exporter.
+# Why it changed: it used to scrape /nginx_status on the http port. That page is nginx's plain-text
+# stub_status, not the Prometheus format, so every scrape failed. The exporter converts it into
+# Prometheus metrics on port 9113 at /metrics.
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -26,10 +49,10 @@ metadata:
 spec:
   selector:
     matchLabels:
-      app: pipeline-frontend
+      app.kubernetes.io/component: metrics
   endpoints:
-    - port: http
-      path: /nginx_status
+    - port: metrics
+      path: /metrics
       interval: 15s
   namespaceSelector:
     matchNames:

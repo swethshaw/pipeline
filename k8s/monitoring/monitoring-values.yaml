@@ -28,7 +28,8 @@ prometheus:
 
 grafana:
   enabled: true
-  adminPassword: "admin123"
+  # adminPassword is not stored here. scripts/setup.sh passes it with --set-string from
+  # GRAFANA_ADMIN_PASSWORD (or a random value) and the chart keeps it in a Kubernetes Secret.
   
   # Disable the chart's manual default to avoid conflict with the sidecar
   defaultDatasourceEnabled: false
