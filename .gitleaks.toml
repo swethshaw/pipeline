@@ -1,0 +1,41 @@
+# Gitleaks configuration for this repository, used locally (`gitleaks dir .`) and in CI.
+# It extends the default ruleset with rules the defaults miss: credential-bearing MongoDB URIs, literal
+# JWT_SECRET values, and plaintext passwords in YAML (a monitoring password was committed here before).
+title = "pipeline secret scan"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "mongodb-uri-with-credentials"
+description = "MongoDB connection string that embeds a username and password"
+regex = '''mongodb(?:\+srv)?://[^:\s"'`/<>]+:[^@\s"'`/<>]+@[^\s"'`/<>]+'''
+keywords = ["mongodb"]
+
+[[rules]]
+id = "jwt-secret-assignment"
+description = "JWT signing secret assigned a literal value"
+regex = '''(?i)\bJWT_SECRET\s*[=:]\s*["']?([^\s"'#<>]{4,})'''
+secretGroup = 1
+keywords = ["jwt_secret"]
+
+[[rules]]
+id = "yaml-plaintext-password"
+description = "Password assigned a literal value in YAML (Helm values, Ansible vars)"
+regex = '''(?im)^\s*[a-z_]*pass(?:word)?[a-z_]*\s*:\s*["']?([^\s"'{][^\s"']{5,})'''
+secretGroup = 1
+keywords = ["pass"]
+
+# Narrow exceptions: documented placeholders and deliberately fake values in tests. Real secrets
+# never match these.
+[[allowlists]]
+description = "Placeholders and test fixtures"
+regexes = [
+  '''replace-with-a-long-random-string''',
+  '''NotARealPassword''',
+  '''crypto\.randomBytes''',
+]
+
+[[allowlists]]
+description = "Third-party packages (only relevant to local `gitleaks dir` scans; node_modules is never committed)"
+paths = ['''(^|/)node_modules/''']
