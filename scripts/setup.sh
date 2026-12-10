@@ -57,10 +57,15 @@ helm repo update
 
 kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 
+# Grafana admin password: taken from GRAFANA_ADMIN_PASSWORD, or generated. Why: a fixed password used
+# to be committed in the Helm values. It is never echoed; read it back from the Secret (see summary).
+GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-$(openssl rand -base64 24)}"
 helm upgrade --install prometheus prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
   --values "$(dirname "$0")/../k8s/monitoring/monitoring-values.yaml" \
+  --set-string grafana.adminPassword="$GRAFANA_ADMIN_PASSWORD" \
   --wait --timeout 8m
+unset GRAFANA_ADMIN_PASSWORD
 
 info "Prometheus stack installed"
 
@@ -83,7 +88,8 @@ section "6. Access URLs"
 MINIKUBE_IP=$(minikube ip)
 echo ""
 echo -e "  🌐 ${BOLD}React App${NC}  →  http://${MINIKUBE_IP}:30080"
-echo -e "  📊 ${BOLD}Grafana${NC}    →  http://${MINIKUBE_IP}:30300   (admin / admin123)"
+echo -e "  📊 ${BOLD}Grafana${NC}    →  http://${MINIKUBE_IP}:30300   (user: admin)"
+echo -e "  🔑 ${BOLD}Grafana password${NC} →  kubectl get secret prometheus-grafana -n monitoring -o jsonpath='{.data.admin-password}' | base64 -d"
 echo -e "  🔥 ${BOLD}Prometheus${NC} →  run: kubectl port-forward svc/prometheus-kube-prometheus-prometheus 9090:9090 -n monitoring"
 echo ""
 echo -e "  📈 ${BOLD}Watch HPA${NC}  →  kubectl get hpa -n pipeline-app -w"
